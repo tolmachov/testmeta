@@ -3,11 +3,8 @@ package testmeta
 import (
 	"fmt"
 	"go/ast"
-	"go/constant"
 	"go/token"
 	"go/types"
-	"maps"
-	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -25,13 +22,7 @@ func New(policy Policy) *analysis.Analyzer {
 			if err := policy.Validate(); err != nil {
 				return nil, err
 			}
-			c := &checker{
-				pass: pass, policy: policy,
-				functions: map[types.Object]*ast.FuncDecl{},
-				active:    map[*ast.BlockStmt]bool{},
-				tables:    map[types.Object]*ast.CompositeLit{},
-			}
-			c.check()
+			newChecker(pass, policy, uniqueReporter(pass)).check()
 			return nil, nil
 		},
 	}
@@ -46,7 +37,16 @@ type checker struct {
 	policy    Policy
 	functions map[types.Object]*ast.FuncDecl
 	active    map[*ast.BlockStmt]bool
-	tables    map[types.Object]*ast.CompositeLit
+	report    reporter
+}
+
+func newChecker(pass *analysis.Pass, policy Policy, report reporter) *checker {
+	return &checker{
+		pass: pass, policy: policy,
+		functions: map[types.Object]*ast.FuncDecl{},
+		active:    map[*ast.BlockStmt]bool{},
+		report:    report,
+	}
 }
 
 type function struct {
@@ -73,63 +73,63 @@ func (c *checker) check() {
 			}
 		}
 	}
+	if len(tests) == 0 {
+		return
+	}
+	env := indexTables(c.pass.Files, c.pass.TypesInfo)
 	for _, fn := range tests {
 		if f, ok := c.callback(fn.Name); ok {
-			c.visit(f, fn.Name.Pos(), nil, nil, nil)
+			c.visit(f, newScenario(fn.Name.Pos(), c.report), env)
 		}
 	}
 }
 
-func (c *checker) report(pos token.Pos, rule, format string, args ...any) {
-	c.pass.Report(analysis.Diagnostic{Pos: pos, Category: rule, Message: fmt.Sprintf(format, args...)})
+func uniqueReporter(pass *analysis.Pass) reporter {
+	type diagnostic struct {
+		pos           token.Pos
+		rule, message string
+	}
+	seen := make(map[diagnostic]bool)
+	return func(pos token.Pos, rule, format string, args ...any) {
+		d := diagnostic{pos, rule, fmt.Sprintf(format, args...)}
+		if seen[d] {
+			return
+		}
+		seen[d] = true
+		pass.Report(analysis.Diagnostic{Pos: pos, Category: rule, Message: d.message})
+	}
 }
 
-// A named subtest may live in another file or be a factory whose single
-// return statement provides the callback.
-func (c *checker) callback(expr ast.Expr) (function, bool) {
-	var body *ast.BlockStmt
+// Resolve the declaration even when type arguments are explicit. An
+// indexed variable cannot match a function object in the declaration map.
+func (c *checker) declaration(expr ast.Expr) *ast.FuncDecl {
 	expr = ast.Unparen(expr)
 	switch x := expr.(type) {
-	case *ast.FuncLit:
-		body = x.Body
+	case *ast.IndexExpr:
+		expr = ast.Unparen(x.X)
+	case *ast.IndexListExpr:
+		expr = ast.Unparen(x.X)
+	}
+	switch x := expr.(type) {
 	case *ast.Ident:
-		fn := c.functions[c.pass.TypesInfo.ObjectOf(x)]
-		if fn == nil {
-			return function{}, false
-		}
-		body = fn.Body
+		return c.functions[c.pass.TypesInfo.ObjectOf(x)]
 	case *ast.SelectorExpr:
-		sel := c.pass.TypesInfo.Selections[x]
-		if sel == nil || sel.Kind() != types.MethodVal {
-			return function{}, false
+		if sel := c.pass.TypesInfo.Selections[x]; sel != nil && sel.Kind() == types.MethodVal {
+			return c.functions[sel.Obj().(*types.Func).Origin()]
 		}
-		fn := c.functions[sel.Obj().(*types.Func).Origin()]
-		if fn == nil {
-			return function{}, false
-		}
-		return c.callback(fn.Name)
-	case *ast.CallExpr:
-		id, ok := ast.Unparen(x.Fun).(*ast.Ident)
-		if !ok {
-			return function{}, false
-		}
-		fn := c.functions[c.pass.TypesInfo.ObjectOf(id)]
-		if fn == nil || len(fn.Body.List) != 1 {
-			return function{}, false
-		}
-		ret, ok := fn.Body.List[0].(*ast.ReturnStmt)
-		if !ok || len(ret.Results) != 1 {
-			return function{}, false
-		}
-		lit, ok := ast.Unparen(ret.Results[0]).(*ast.FuncLit)
-		if !ok {
-			return function{}, false
-		}
-		return c.callback(lit)
-	default:
+	}
+	return nil
+}
+
+// Match the instantiated signature, but follow the parameter object from
+// the declaration: that is the object referenced by identifiers in the body.
+func (c *checker) callback(expr ast.Expr) (function, bool) {
+	if expr == nil {
 		return function{}, false
 	}
-	sig, ok := c.pass.TypesInfo.TypeOf(expr).Underlying().(*types.Signature)
+	info := c.pass.TypesInfo
+	expr = ast.Unparen(expr)
+	sig, ok := info.TypeOf(expr).Underlying().(*types.Signature)
 	if !ok || sig.Params().Len() != 1 || sig.Results().Len() != 0 || sig.TypeParams().Len() != 0 {
 		return function{}, false
 	}
@@ -142,65 +142,84 @@ func (c *checker) callback(expr ast.Expr) (function, bool) {
 	if !ok || typ.Obj().Pkg() == nil || typ.Obj().Pkg().Path() != "testing" || typ.Obj().Name() != "T" {
 		return function{}, false
 	}
-	return function{param, body}, true
+	switch x := expr.(type) {
+	case *ast.FuncLit:
+		return function{param, x.Body}, true
+	case *ast.CallExpr:
+		fn := c.declaration(x.Fun)
+		if fn == nil || len(fn.Body.List) != 1 {
+			return function{}, false
+		}
+		ret, ok := fn.Body.List[0].(*ast.ReturnStmt)
+		if !ok || len(ret.Results) != 1 {
+			return function{}, false
+		}
+		lit, ok := ast.Unparen(ret.Results[0]).(*ast.FuncLit)
+		if !ok {
+			return function{}, false
+		}
+		// The factory's instantiated result already matched func(*testing.T).
+		// Its literal can still refer to the factory's type parameter.
+		original := info.TypeOf(lit).(*types.Signature)
+		return function{original.Params().At(0), lit.Body}, true
+	}
+	fn := c.declaration(expr)
+	if fn == nil {
+		return function{}, false
+	}
+	original := info.Defs[fn.Name].Type().(*types.Signature)
+	return function{original.Params().At(0), fn.Body}, true
 }
 
-// Only calls on the current test handle count. Identically named methods on
-// unrelated objects and outer test handles must not leak into a scenario.
-func (c *checker) method(call *ast.CallExpr, param types.Object) string {
+type testCall struct {
+	name string
+	pos  token.Pos
+	args []ast.Expr
+}
+
+// Normalize method expressions and explicit dereferences before comparing
+// the receiver with the current test handle.
+func (c *checker) method(call *ast.CallExpr, param types.Object) testCall {
 	sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
 	if !ok {
-		return ""
+		return testCall{}
 	}
-	id, ok := ast.Unparen(sel.X).(*ast.Ident)
+	recv, args := sel.X, call.Args
+	if selection := c.pass.TypesInfo.Selections[sel]; selection != nil && selection.Kind() == types.MethodExpr {
+		recv, args = args[0], args[1:]
+	}
+	recv = ast.Unparen(recv)
+	if star, ok := recv.(*ast.StarExpr); ok {
+		recv = ast.Unparen(star.X)
+	}
+	id, ok := recv.(*ast.Ident)
 	if !ok || c.pass.TypesInfo.ObjectOf(id) != param {
-		return ""
+		return testCall{}
 	}
-	return sel.Sel.Name
+	return testCall{sel.Sel.Name, call.Pos(), args}
 }
 
-type attrs map[string]string
-
-func (c *checker) visit(f function, pos token.Pos, name *value, inherited attrs, env bindings) {
-	if c.active[f.body] {
-		c.report(pos, "dynamic", "recursive subtest callback cannot be checked")
-		return
-	}
+func (c *checker) visit(f function, s scope, env tableEnv) {
 	c.active[f.body] = true
 	defer delete(c.active, f.body)
 
-	meta := attrs{}
-	maps.Copy(meta, inherited)
-	delete(meta, "title")
-	var category string
-	if name != nil && name.known {
-		var title string
-		category, title = SplitName(name.text)
-		if category != "" {
-			meta["category"] = category
-		}
-		if title != "" {
-			meta["title"] = title
-		}
-		if name.pos.IsValid() {
-			pos = name.pos
-		}
-	}
-
-	local := map[string]bool{}
 	header := true
-	group := false
 	for _, stmt := range f.body.List {
-		if s, ok := stmt.(*ast.ExprStmt); ok {
-			if call, ok := s.X.(*ast.CallExpr); ok {
-				switch c.method(call, f.param) {
+		if expr, ok := stmt.(*ast.ExprStmt); ok {
+			if x, ok := ast.Unparen(expr.X).(*ast.CallExpr); ok {
+				call := c.method(x, f.param)
+				switch call.name {
 				case "Parallel", "Helper":
 					continue
 				case "Attr":
-					if !header {
+					// An earlier Attr may have registered a subtest in its arguments.
+					if !header || s.group {
 						c.late(call)
 					}
-					c.attribute(call, meta, local, env, category)
+					for _, arg := range call.args {
+						c.scan(arg, f.param, s.branch(), env)
+					}
+					attribute(call, s, env)
 					continue
 				}
 			}
@@ -211,152 +230,83 @@ func (c *checker) visit(f function, pos token.Pos, name *value, inherited attrs,
 			}
 		}
 		header = false
-		c.scan(stmt, f.param, meta, env, &group)
+		c.scan(stmt, f.param, s.branch(), env)
 	}
-	if group {
-		return
-	}
-	c.checkLeaf(pos, name, meta, local, inherited["title"])
+	s.finish(c.policy)
 }
 
-func (c *checker) checkLeaf(pos token.Pos, name *value, meta attrs, local map[string]bool, parentTitle string) {
-	if name != nil && !name.known {
-		if !local["title"] || meta["category"] == "" {
-			c.report(pos, "dynamic", "subtest name is computed; verify title and category at runtime")
-		}
-		if !local["title"] {
-			meta["title"] = ""
-		}
-		if _, ok := meta["category"]; !ok {
-			meta["category"] = ""
-		}
-	}
-	// A numeric row is meaningful in a named parent scenario, e.g.
-	// "Boundary: accept exact prices/4.99". Generic case numbers are not.
-	title := meta["title"]
-	parameter := !local["title"] && numeric(title) && !placeholder(parentTitle)
-	if title != "" && placeholder(title) && !parameter {
-		c.report(pos, "title", "non-descriptive scenario title %q", title)
-	}
-	for _, key := range c.policy.Required {
-		if _, ok := meta[key]; !ok {
-			c.report(pos, "required", "missing required %q", key)
-		}
-	}
-	for _, key := range c.policy.Recommended {
-		if _, ok := meta[key]; !ok {
-			c.report(pos, "recommended", "missing recommended %q", key)
-		}
-	}
+func (c *checker) late(call testCall) {
+	c.report(call.pos, "placement", "declare attributes at the start of the test, after optional Helper or Parallel")
 }
 
-func (c *checker) late(call *ast.CallExpr) {
-	c.report(call.Pos(), "placement", "declare attributes at the start of the test, after optional Helper or Parallel")
-}
-
-// scan walks control flow for Run registrations, never entering a closure
-// unless it is the callback of the current test's Run.
-func (c *checker) scan(stmt ast.Stmt, param types.Object, meta attrs, env bindings, group *bool) {
+// scan never enters a closure unless it is a callback of this test's Run.
+func (c *checker) scan(stmt ast.Node, param types.Object, s scope, env tableEnv) {
 	ast.Inspect(stmt, func(node ast.Node) bool {
 		switch x := node.(type) {
 		case *ast.FuncLit:
 			return false
-		case *ast.AssignStmt:
-			for _, lhs := range x.Lhs {
-				if id, ok := lhs.(*ast.Ident); ok {
-					delete(c.tables, c.pass.TypesInfo.ObjectOf(id))
-				}
-			}
-			if x.Tok == token.DEFINE && len(x.Lhs) == 1 && len(x.Rhs) == 1 {
-				c.remember(x.Lhs[0], x.Rhs[0])
-			}
-		case *ast.ValueSpec:
-			if len(x.Names) == 1 && len(x.Values) == 1 {
-				c.remember(x.Names[0], x.Values[0])
+		case *ast.BlockStmt, *ast.CaseClause, *ast.CommClause:
+			if node != stmt {
+				c.scan(node, param, s.branch(), env)
+				return false
 			}
 		case *ast.RangeStmt:
-			if rows := c.rows(x); len(rows) > 0 {
-				for _, row := range rows {
-					child := bindings{}
-					maps.Copy(child, env)
-					child[c.pass.TypesInfo.ObjectOf(x.Value.(*ast.Ident))] = row
-					c.scan(x.Body, param, meta, child, group)
-				}
+			if env.expand(x, func(child tableEnv) { c.scan(x.Body, param, s.branch(), child) }) {
+				c.scan(x.X, param, s, env)
 				return false
 			}
 		case *ast.CallExpr:
-			switch c.method(x, param) {
+			call := c.method(x, param)
+			switch call.name {
 			case "Attr":
-				c.late(x)
-				// Conditional metadata cannot satisfy the unconditional policy.
-				c.attribute(x, attrs{}, map[string]bool{}, env, "")
-				return false
+				c.late(call)
+				attribute(call, s, env)
 			case "Run":
-				*group = true
-				fn, ok := c.callback(x.Args[1])
-				if !ok {
-					c.report(x.Pos(), "dynamic", "cannot resolve subtest callback; verify metadata at runtime")
-					return false
-				}
-				name := c.stringValue(x.Args[0], env)
-				c.visit(fn, x.Pos(), &name, meta, env)
-				return false
+				c.run(call, s, env)
 			}
 		}
 		return true
 	})
 }
 
-func (c *checker) attribute(call *ast.CallExpr, meta attrs, local map[string]bool, env bindings, prefix string) {
-	key := c.stringValue(call.Args[0], env)
-	if !key.known {
-		c.report(call.Pos(), "key", "attribute key must be statically known")
-		return
-	}
-	k := key.text
-	if !slices.Contains(keys, k) {
-		c.report(key.pos, "key", "unknown attribute %q%s", k, suggestion(k))
-		return
-	}
-	if local[k] && k != "tag" {
-		c.report(call.Pos(), "duplicate", "duplicate attribute %q", k)
-	}
-	local[k] = true
-	v := c.stringValue(call.Args[1], env)
-	meta[k] = v.text
-	switch {
-	case !v.known:
-		c.report(v.pos, "dynamic", "verify computed value of %q at runtime", k)
-	case strings.TrimSpace(v.text) == "" || strings.ContainsAny(v.text, "\r\n"):
-		c.report(v.pos, "value", "%q must be nonempty and single-line", k)
-	case choices[k] != nil && !slices.Contains(choices[k], v.text):
-		c.report(v.pos, "value", "invalid %s %q; want one of %s", k, v.text, strings.Join(choices[k], ", "))
-	case k == "category" && prefix != "" && v.text != prefix:
-		c.report(v.pos, "category", "category %q conflicts with name prefix %q", v.text, prefix)
-	}
-}
-
-func suggestion(key string) string {
-	for _, k := range keys {
-		if len(k) != len(key) {
-			continue
-		}
-		diff := 0
-		for i := range len(k) {
-			if k[i] != key[i] {
-				diff++
+func (c *checker) run(call testCall, s scope, env tableEnv) {
+	// A tuple has no separate callback expression.
+	var callback ast.Expr
+	where := call.pos
+	bodyEnv := env
+	if len(call.args) == 2 {
+		callback = ast.Unparen(call.args[1])
+		for callback != nil {
+			src, ok := bodyEnv.source(callback)
+			if !ok {
+				break
 			}
-		}
-		if diff == 1 {
-			return fmt.Sprintf("; did you mean %q?", k)
+			callback, where, bodyEnv = src.expr, src.pos, src.outer
 		}
 	}
-	return ""
+	fn, ok := c.callback(callback)
+	if !ok {
+		s.unresolved(where, "cannot resolve subtest callback; verify metadata at runtime")
+		return
+	}
+	if c.active[fn.body] {
+		s.unresolved(where, "recursive subtest callback cannot be checked")
+		return
+	}
+	// Only a function literal captures the loops at its declaration.
+	if _, closure := callback.(*ast.FuncLit); !closure {
+		bodyEnv.current = nil
+	}
+	c.visit(fn, s.subtest(env.stringValue(call.args[0])), bodyEnv)
 }
 
-func (c *checker) literal(expr ast.Expr) (string, bool) {
-	if v := c.pass.TypesInfo.Types[expr].Value; v != nil && v.Kind() == constant.String {
-		return constant.StringVal(v), true
+func attribute(call testCall, s scope, env tableEnv) {
+	// A tuple supplies both arguments but has no separate key or value expression.
+	if len(call.args) != 2 {
+		s.computedKey(call.pos)
+		return
 	}
-	return "", false
+	key, expr := env.stringValue(call.args[0]), call.args[1]
+	// A rejected key makes the value irrelevant to table expansion.
+	s.attribute(call.pos, key, func() value { return env.stringValue(expr) })
 }

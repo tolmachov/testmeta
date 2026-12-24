@@ -36,13 +36,18 @@ type finding struct {
 	Message string `json:"message"`
 }
 
+type outputMode struct {
+	strict, audit, json bool
+}
+
 func run(args []string, out, stderr io.Writer) (int, error) {
 	flags := flag.NewFlagSet("testmeta", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	config := flags.String("config", "", "YAML policy file")
-	audit := flags.Bool("audit", false, "report findings without failing; configuration and load errors still fail")
-	strict := flags.Bool("strict", false, "treat warnings as errors")
-	asJSON := flags.Bool("json", false, "write a JSON array")
+	var mode outputMode
+	flags.BoolVar(&mode.audit, "audit", false, "report findings without failing; configuration and load errors still fail")
+	flags.BoolVar(&mode.strict, "strict", false, "treat warnings as errors")
+	flags.BoolVar(&mode.json, "json", false, "write a JSON array")
 	flags.Usage = func() {
 		_, _ = fmt.Fprintln(stderr, "Usage: testmeta [flags] [packages...] (default: .)")
 		flags.PrintDefaults()
@@ -51,7 +56,7 @@ func run(args []string, out, stderr io.Writer) (int, error) {
 		if err == flag.ErrHelp {
 			return 0, nil
 		}
-		return 2, err
+		return 2, nil // FlagSet has already printed the error and usage.
 	}
 	policy := testmeta.DefaultPolicy()
 	if *config != "" {
@@ -82,6 +87,14 @@ func run(args []string, out, stderr io.Writer) (int, error) {
 		if len(p.Errors) > 0 {
 			return 2, p.Errors[0]
 		}
+		if p.IllTyped {
+			for dep := range packages.Postorder([]*packages.Package{p}) {
+				if len(dep.Errors) > 0 {
+					return 2, dep.Errors[0]
+				}
+			}
+			return 2, fmt.Errorf("cannot type-check %s or its dependencies", p.PkgPath)
+		}
 		if p.ForTest != "" && (p.PkgPath == p.ForTest || p.PkgPath == p.ForTest+"_test") {
 			tests = append(tests, p)
 		}
@@ -95,7 +108,6 @@ func run(args []string, out, stderr io.Writer) (int, error) {
 		return 2, err
 	}
 	results := []finding{}
-	code := 0
 	for _, root := range graph.Roots {
 		if root.Err != nil {
 			return 2, root.Err
@@ -106,13 +118,24 @@ func run(args []string, out, stderr io.Writer) (int, error) {
 			if err != nil {
 				path = pos.Filename
 			}
-			level := "error"
-			if !*strict && testmeta.IsWarning(d.Category) {
-				level = "warning"
-			} else if !*audit {
+			results = append(results, finding{
+				File: path, Line: pos.Line, Column: pos.Column, Rule: d.Category, Message: d.Message,
+			})
+		}
+	}
+	return mode.write(out, results)
+}
+
+func (m outputMode) write(out io.Writer, results []finding) (int, error) {
+	code := 0
+	for i := range results {
+		if !m.strict && testmeta.IsWarning(results[i].Rule) {
+			results[i].Level = "warning"
+		} else {
+			results[i].Level = "error"
+			if !m.audit {
 				code = 1
 			}
-			results = append(results, finding{path, pos.Line, pos.Column, level, d.Category, d.Message})
 		}
 	}
 	slices.SortFunc(results, func(a, b finding) int {
@@ -131,8 +154,11 @@ func run(args []string, out, stderr io.Writer) (int, error) {
 		return strings.Compare(a.Message, b.Message)
 	})
 	results = slices.Compact(results)
-	if *asJSON {
-		return code, json.NewEncoder(out).Encode(results)
+	if m.json {
+		if err := json.NewEncoder(out).Encode(results); err != nil {
+			return 2, err
+		}
+		return code, nil
 	}
 	for _, r := range results {
 		if _, err := fmt.Fprintf(out, "%s:%d:%d: %s [%s] %s\n", r.File, r.Line, r.Column, r.Level, r.Rule, r.Message); err != nil {

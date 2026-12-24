@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"io"
 	"slices"
-	"strings"
-	"unicode"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -21,36 +19,58 @@ type Policy struct {
 func DefaultPolicy() Policy {
 	return Policy{
 		Required:    []string{"feature", "title", "category"},
-		Recommended: []string{"story", "severity"},
+		Recommended: []string{"story", "severity", "layer", "type"},
 	}
 }
 
-var keys = []string{"epic", "feature", "story", "title", "layer", "category",
-	"severity", "tag", "invariant", "issue"}
-
-var choices = map[string][]string{
-	"layer":    {"unit", "integration", "e2e"},
-	"category": {"positive", "negative", "edge", "boundary", "stress", "integration"},
-	"severity": {"blocker", "critical", "normal", "minor", "trivial"},
-}
-
 func ReadPolicy(r io.Reader) (Policy, error) {
-	p := DefaultPolicy()
+	// Preserve null entries: decoding directly into []string drops them.
+	var lists map[any][]*string
 	d := yaml.NewDecoder(r)
-	d.KnownFields(true)
-	if err := d.Decode(&p); err != nil {
+	if err := d.Decode(&lists); err != nil {
 		return Policy{}, fmt.Errorf("read policy: %w", err)
+	}
+	if lists == nil {
+		return Policy{}, errors.New("expected a policy mapping")
 	}
 	if err := d.Decode(new(any)); !errors.Is(err, io.EOF) {
 		return Policy{}, errors.New("expected one YAML document")
 	}
-	return p, p.Validate()
+	p := DefaultPolicy()
+	for field, list := range lists {
+		name, ok := field.(string)
+		if !ok {
+			return Policy{}, errors.New("expected a string policy field name")
+		}
+		if list == nil {
+			return Policy{}, fmt.Errorf("%s must be a list", name)
+		}
+		attrs := make([]string, len(list))
+		for i, key := range list {
+			if key == nil {
+				return Policy{}, fmt.Errorf("%s[%d] must be an attribute name", name, i)
+			}
+			attrs[i] = *key
+		}
+		switch name {
+		case "required":
+			p.Required = attrs
+		case "recommended":
+			p.Recommended = attrs
+		default:
+			return Policy{}, fmt.Errorf("unknown policy field %q", name)
+		}
+	}
+	if err := p.Validate(); err != nil {
+		return Policy{}, err
+	}
+	return p, nil
 }
 
 func (p Policy) Validate() error {
 	seen := map[string]bool{}
 	for _, k := range slices.Concat(p.Required, p.Recommended) {
-		if !slices.Contains(keys, k) {
+		if _, ok := attributes[k]; !ok {
 			return fmt.Errorf("unknown policy attribute %q", k)
 		}
 		if seen[k] {
@@ -59,24 +79,4 @@ func (p Policy) Validate() error {
 		seen[k] = true
 	}
 	return nil
-}
-
-// SplitName recognizes a category only at the start of a subtest name.
-func SplitName(name string) (category, title string) {
-	prefix, rest, ok := strings.Cut(name, ":")
-	if key := strings.ToLower(strings.TrimSpace(prefix)); ok && slices.Contains(choices["category"], key) {
-		return key, strings.TrimSpace(rest)
-	}
-	return "", strings.TrimSpace(name)
-}
-
-func placeholder(s string) bool {
-	s = strings.TrimSpace(strings.ToLower(s))
-	s = strings.TrimRight(s, "0123456789 _-#")
-	return s == "" || s == "case" || s == "test" || s == "scenario" ||
-		strings.IndexFunc(s, unicode.IsLetter) == -1
-}
-
-func numeric(s string) bool {
-	return strings.IndexFunc(s, unicode.IsDigit) >= 0 && strings.IndexFunc(s, unicode.IsLetter) < 0
 }

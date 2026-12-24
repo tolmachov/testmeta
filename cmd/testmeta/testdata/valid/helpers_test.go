@@ -27,6 +27,8 @@ func (suite) runTest(child *testing.T) {
 func TestMethod(t *testing.T) {
 	t.Attr("feature", "Recovery")
 	t.Attr("severity", "normal")
+	t.Attr("layer", "integration")
+	t.Attr("type", "reliability")
 	t.Attr("story", "Resume checkout")
 	t.Run("case1", suite{}.runTest)
 }

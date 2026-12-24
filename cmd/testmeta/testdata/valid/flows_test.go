@@ -13,6 +13,8 @@ func TestPayments(root *tt.T) {
 	root.Parallel()
 	root.Attr("feature", area)
 	root.Attr("severity", "critical")
+	root.Attr("layer", "integration")
+	root.Attr("type", "functional")
 	root.Attr("story", "Check prices")
 	root.Attr("tag", "ledger")
 	root.Attr("tag", "cards")
@@ -26,6 +28,8 @@ func TestSingle(t *tt.T) {
 	t.Attr("feature", "Console")
 	t.Attr("story", "Sign-in")
 	t.Attr("severity", "normal")
+	t.Attr("layer", "e2e")
+	t.Attr("type", "security")
 	t.Attr("title", "Access requires a session")
 	t.Attr("category", "negative")
 	var f fixture
