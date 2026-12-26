@@ -176,7 +176,7 @@ func indexTables(files []*ast.File, info *types.Info) tableEnv {
 	return env
 }
 
-func (env tableEnv) expand(loop *ast.RangeStmt, visit func(tableEnv)) bool {
+func (c *checker) expand(loop *ast.RangeStmt, env tableEnv, visit func(tableEnv)) bool {
 	id, ok := loop.Value.(*ast.Ident)
 	if !ok || id.Name == "_" || loop.Tok != token.DEFINE {
 		return false
@@ -191,6 +191,11 @@ func (env tableEnv) expand(loop *ast.RangeStmt, visit func(tableEnv)) bool {
 		table = x
 	case *ast.Ident:
 		table = env.tables[env.info.ObjectOf(x)]
+	case *ast.CallExpr:
+		fn := c.declaration(x.Fun)
+		if fn != nil && fn.Recv == nil && fn.Type.Params.NumFields() == 0 {
+			table, _ = returnedExpr(fn).(*ast.CompositeLit)
+		}
 	}
 	if table == nil {
 		return false
@@ -297,6 +302,9 @@ func (env tableEnv) stringPart(expr ast.Expr) (value, bool) {
 			return value{"", src.pos, true}, false
 		}
 		return src.outer.stringValue(src.expr), false
+	}
+	if call, ok := expr.(*ast.CallExpr); ok {
+		return env.stringCall(call)
 	}
 	if x, ok := expr.(*ast.BinaryExpr); ok && x.Op == token.ADD {
 		a, sharedA := env.stringPart(x.X)

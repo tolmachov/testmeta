@@ -75,6 +75,19 @@ func (s scope) finish(policy Policy) {
 	if s.group {
 		return
 	}
+	// Groups may supply a shared precondition or action. Only a leaf
+	// needs a complete description, after inheritance and overrides.
+	var missing []string
+	for _, key := range narrativeKeys {
+		if _, ok := s.meta[key]; !ok {
+			missing = append(missing, key)
+		}
+	}
+	severity := s.meta["severity"]
+	required := severity.known && (severity.text == "critical" || severity.text == "blocker")
+	if len(missing) > 0 && (required || len(missing) < len(narrativeKeys)) {
+		s.report(s.pos, "scenario", "incomplete Given/When/Then: missing %s", strings.Join(missing, ", "))
+	}
 	for _, key := range policy.Required {
 		if _, ok := s.meta[key]; !ok {
 			s.report(s.pos, "required", "missing required %q", key)

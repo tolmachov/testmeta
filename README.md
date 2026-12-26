@@ -1,8 +1,8 @@
 # testmeta
 
-Check reporting metadata in Go tests before running them. The CLI uses a
-type-aware Go analyzer. It loads test packages without executing their tests
-or requiring a reporting service.
+Check Go test metadata before a run and generate Allure reports from the
+resulting events. The type-aware linter loads packages without executing tests.
+Both commands work locally.
 
 ## Run locally
 
@@ -35,6 +35,53 @@ Positions identify source locations.
 Repeated identical findings at the same location collapse into one. Counts
 describe static findings, not executed tests, skips or coverage.
 
+## Generate an Allure report
+
+Run `testmeta allure` on the JSON event stream from `go test -json`. Run
+the linter separately to enforce metadata requirements. Examples below
+assume the built `testmeta` executable is on `PATH`.
+
+To produce [Allure result files](https://allurereport.org/docs/how-it-works-test-result-file/)
+using only the Go binary, run this in the module under test.
+
+```sh
+set -o pipefail
+go test -count=1 -json ./... | testmeta allure -o allure-results
+```
+
+For a standalone HTML file, put [Allure 3](https://allurereport.org/docs/v3/)
+on `PATH` or let npm supply the CLI for one command. This example uses a saved
+stream, so you can regenerate the report without running the tests again.
+
+```sh
+go test -count=1 -json ./internal/billing/... > billing.jsonl
+npm exec --yes --package=allure@3.34.1 -- testmeta allure \
+  -html allure-report/billing.html -name "Billing" billing.jsonl
+```
+
+Open the HTML file directly. The tree groups tests by `layer`, `feature`,
+`story` and `category`. The original Go test path identifies a scenario
+across runs. Intermediate group names appear in the display name to
+distinguish similar cases. Go replaces spaces with underscores. The
+converter displays those as spaces, so set `t.Attr("title", ...)` for
+exact wording. Parent attributes are inherited except for `title`.
+Tags accumulate, and a child's category prefix overrides its parent.
+Use `-count=1` for fresh execution times.
+
+- The input defaults to stdin. Supply a filename or `-` after the flags.
+- Without `-html`, the results directory defaults to `allure-results`.
+  Combine `-html` with `-o` to retain both formats. Use a new HTML path
+  and a new or empty results directory for each run.
+- Each completed leaf produces one result. A parent with its own failure
+  can also produce a result. Packages without tests add no scenarios.
+  Build failures, panics and interrupted tests appear as broken.
+- Failed, broken and skipped results may contain test output (up to
+  64 KiB per active test). Review diagnostics before sharing a report.
+- Exit `0` means all reported scenarios passed or skipped. Exit `1` means
+  a failed or broken result was written. Exit `2` indicates a conversion
+  or CLI error, including empty, malformed or incomplete input. In CI,
+  keep the `go test` exit status and run the reporting step even on failure.
+
 ## Writing tests
 
 Classify a scenario along three independent dimensions. Use tags for
@@ -57,6 +104,9 @@ func TestTransfers(t *testing.T) {
     t.Attr("feature", "Transfers")
     t.Attr("story", "Retry a transfer")
     t.Attr("severity", "critical")
+    t.Attr("given", "The transfer has already been recorded.")
+    t.Attr("when", "A client retries the same transfer.")
+    t.Attr("then", "The balance and ledger reflect exactly one transfer.")
     t.Attr("layer", "integration")
     t.Attr("type", "functional")
     t.Attr("tag", "money")
@@ -97,9 +147,31 @@ func TestAccess(t *testing.T) {
     t.Attr("layer", "e2e")
     t.Attr("type", "security")
     t.Attr("title", "An expired session cannot read the profile")
+    t.Attr("given", "The user's session has expired.")
+    t.Attr("when", "The user requests their profile.")
+    t.Attr("then", "The server refuses access.")
     // Exercise the operation and assert its outcome.
 }
 ```
+
+### Describe a scenario with Given/When/Then
+
+Every `blocker` or `critical` leaf needs a precondition, an action and an
+observable outcome. For other severities the description is optional.
+Once any part is present, all three must be supplied.
+
+```go
+t.Attr("given", "The player has already received 100 gems for a payment of 100 Stars.")
+t.Attr("when", "Telegram sends the same charge ID again.")
+t.Attr("then", "The handler acknowledges the payment without crediting more gems or issuing a refund.")
+```
+
+Groups can share common parts with children. The analyzer uses the
+effective severity and description after inheritance and overrides.
+Missing parts produce a `scenario` error even without `-strict`.
+Allure displays the three parts together in the description. Only the test
+itself has a measured status and duration. The report tree uses `layer`,
+`feature`, `story` and `category` directly.
 
 ## Policy
 
@@ -119,7 +191,7 @@ errors. An invalid value is always an error, even for an optional key.
 | Other keys | Values |
 | --- | --- |
 | `severity` | `blocker`, `critical`, `normal`, `minor`, `trivial` |
-| `epic`, `feature`, `story`, `title`, `invariant`, `issue` | Nonblank, single-line strings |
+| `epic`, `feature`, `story`, `title`, `invariant`, `issue`, `given`, `when`, `then` | Nonblank, single-line strings |
 
 Attribute keys must be statically known. Unknown keys, invalid values,
 duplicate singleton keys, misplaced attributes and placeholder titles such as
@@ -154,8 +226,20 @@ packages and nested calls on the current test handle. It recognizes
 same forms for attributes. It follows local named callbacks, instantiated
 generic functions, methods and simple factories returning a function literal.
 
+For subtest names and attribute keys and values, the analyzer recognizes
+string concatenation, conversions between string types such as
+`string(tc.language)`, and calls to the standard `fmt.Sprintf` with a
+constant format. It supports `%%`, `%s`, `%d` and `%t` with matching basic
+types, including values from nested tables. For example,
+`fmt.Sprintf("Boundary: HTTP_%d/%s", status, tc.name)` can be checked
+for each combination. Widths, flags, argument indexes and operands of
+defined types that could implement custom formatting remain dynamic.
+
 It checks immutable literal slice and array tables, including keyed rows,
-indexed elements and zero values in sparse tables. Strings and subtest
+indexed elements and zero values in sparse tables. The table can also
+come from a direct call such as `for _, tc := range retryCases()` when
+a local function takes no parameters and its only statement returns
+a slice or array literal. Strings and subtest
 callbacks can be elements or direct struct fields, as in
 `t.Run(tc.name, tc.run)`. A callback literal captures the rows in scope
 where it was declared. Repeated implicit zero values share the location
@@ -175,11 +259,14 @@ aliases of the test handle or control flow through other function calls.
 Computed names and values that cannot be verified and unresolved callbacks
 produce `dynamic` warnings. The analyzer warns about computed names even
 with explicit attributes because an unknown prefix may conflict with a
-local category. A single multi-valued argument to `t.Run` is treated as an
-unresolved callback. An unresolved callback can supply its own metadata,
+local category. A single multi-valued argument to `t.Run` produces an
+unresolved callback warning. For `t.Attr` the key cannot be determined, which is an error.
+These rules also apply when the tuple includes the receiver, as in
+`(*testing.T).Run(args(t))` or `(*testing.T).Attr(args(t))`.
+An unresolved callback can supply its own metadata,
 so its body receives no presence checks. Review such cases or
 use `-strict`. A test run is still needed to determine which scenarios ran.
-The CLI does not publish reports or process runtime events.
+The analyzer checks source code. The Allure command processes runtime events locally.
 
 ## Development
 

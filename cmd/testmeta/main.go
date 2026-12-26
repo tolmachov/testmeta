@@ -41,6 +41,9 @@ type outputMode struct {
 }
 
 func run(args []string, out, stderr io.Writer) (int, error) {
+	if len(args) > 0 && args[0] == "allure" {
+		return runAllure(args[1:], os.Stdin, out, stderr)
+	}
 	flags := flag.NewFlagSet("testmeta", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	config := flags.String("config", "", "YAML policy file")
@@ -50,6 +53,7 @@ func run(args []string, out, stderr io.Writer) (int, error) {
 	flags.BoolVar(&mode.json, "json", false, "write a JSON array")
 	flags.Usage = func() {
 		_, _ = fmt.Fprintln(stderr, "Usage: testmeta [flags] [packages...] (default: .)")
+		_, _ = fmt.Fprintln(stderr, "       testmeta allure [flags] [events.jsonl]")
 		flags.PrintDefaults()
 	}
 	if err := flags.Parse(args); err != nil {

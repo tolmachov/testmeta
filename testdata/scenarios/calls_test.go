@@ -49,3 +49,32 @@ func typedCheck[T interface{ Attr(string, string) }]() func(T) {
 			/*want value*/ "fast")
 	}
 }
+
+func forwardedAttr(t *testing.T) (*testing.T, string, string) {
+	return t, "bogus", "x"
+}
+
+func forwardedRun(t *testing.T) (*testing.T, string, func(*testing.T)) {
+	return t, "case1", func(child *testing.T) { child.Attr("layer", "fast") }
+}
+
+func TestMethodTuple(t *testing.T) {
+	/*want key*/ (*testing.T).Attr(forwardedAttr(t))
+	/*want dynamic*/ (*testing.T).Run(forwardedRun(t))
+	/*want key placement*/ (*testing.T).Attr(forwardedAttr(t))
+}
+
+type unrelated struct{}
+
+func (unrelated) Run(string, func(*testing.T))        {}
+func (unrelated) Attr(string, string)                 {}
+func otherRun() (unrelated, string, func(*testing.T)) { return unrelated{}, "case1", nil }
+func otherAttr() (unrelated, string, string)          { return unrelated{}, "layer", "fast" }
+
+func TestUnrelatedTuple(t *testing.T) {
+	t.Attr("feature", "Transfers")
+	t.Attr("title", "Check unrelated methods")
+	t.Attr("category", "positive")
+	unrelated.Attr(otherAttr())
+	unrelated.Run(otherRun())
+}

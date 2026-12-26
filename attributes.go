@@ -13,11 +13,16 @@ type attributeRule struct {
 	repeatable bool
 }
 
+var narrativeKeys = []string{"given", "when", "then"}
+
 var attributes = map[string]attributeRule{
 	"epic":      {},
 	"feature":   {},
 	"story":     {},
 	"title":     {},
+	"given":     {},
+	"when":      {},
+	"then":      {},
 	"category":  {choices: []string{"positive", "negative", "boundary", "edge"}},
 	"layer":     {choices: []string{"unit", "integration", "e2e"}},
 	"type":      {choices: []string{"functional", "performance", "security", "reliability"}},

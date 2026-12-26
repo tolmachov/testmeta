@@ -298,3 +298,35 @@ func TestCallbackElements(t *testing.T) {
 		t.Run("Negative: retry", callback)
 	}
 }
+
+func retryRows() []struct{ name string } {
+	return []struct{ name string }{
+		{"Positive: timeout"},
+		{ /*want title*/ "Positive: case1"},
+	}
+}
+
+func arrayRows() [1]string { return [1]string{"Edge: repeat"} }
+
+func changedRows() []string {
+	rows := []string{"Positive: granted"}
+	rows[0] = "case1"
+	return rows
+}
+
+func TestTableFactories(t *testing.T) {
+	t.Attr("feature", "Recovery")
+	for _, row := range retryRows() {
+		t.Run(row.name, func(*testing.T) {})
+	}
+	for _, name := range arrayRows() {
+		t.Run(name, func(*testing.T) {})
+	}
+	for _, name := range changedRows() {
+		t.Run( /*want dynamic*/ name, func(*testing.T) {})
+	}
+	for _, row := range retryRows() {
+		row.name = t.Name()
+		t.Run( /*want dynamic*/ row.name, func(*testing.T) {})
+	}
+}

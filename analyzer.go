@@ -121,6 +121,18 @@ func (c *checker) declaration(expr ast.Expr) *ast.FuncDecl {
 	return nil
 }
 
+// A simple factory exposes its result without evaluating control flow.
+func returnedExpr(fn *ast.FuncDecl) ast.Expr {
+	if fn == nil || len(fn.Body.List) != 1 {
+		return nil
+	}
+	ret, ok := fn.Body.List[0].(*ast.ReturnStmt)
+	if !ok || len(ret.Results) != 1 {
+		return nil
+	}
+	return ast.Unparen(ret.Results[0])
+}
+
 // Match the instantiated signature, but follow the parameter object from
 // the declaration: that is the object referenced by identifiers in the body.
 func (c *checker) callback(expr ast.Expr) (function, bool) {
@@ -146,15 +158,7 @@ func (c *checker) callback(expr ast.Expr) (function, bool) {
 	case *ast.FuncLit:
 		return function{param, x.Body}, true
 	case *ast.CallExpr:
-		fn := c.declaration(x.Fun)
-		if fn == nil || len(fn.Body.List) != 1 {
-			return function{}, false
-		}
-		ret, ok := fn.Body.List[0].(*ast.ReturnStmt)
-		if !ok || len(ret.Results) != 1 {
-			return function{}, false
-		}
-		lit, ok := ast.Unparen(ret.Results[0]).(*ast.FuncLit)
+		lit, ok := returnedExpr(c.declaration(x.Fun)).(*ast.FuncLit)
 		if !ok {
 			return function{}, false
 		}
@@ -186,6 +190,13 @@ func (c *checker) method(call *ast.CallExpr, param types.Object) testCall {
 	}
 	recv, args := sel.X, call.Args
 	if selection := c.pass.TypesInfo.Selections[sel]; selection != nil && selection.Kind() == types.MethodExpr {
+		// A single tuple supplies both the receiver and the arguments. Keep
+		// it intact so Run and Attr apply their existing tuple diagnostics.
+		if len(args) == 1 && types.Identical(selection.Recv(), param.Type()) {
+			if _, tuple := c.pass.TypesInfo.TypeOf(args[0]).(*types.Tuple); tuple {
+				return testCall{sel.Sel.Name, call.Pos(), args}
+			}
+		}
 		recv, args = args[0], args[1:]
 	}
 	recv = ast.Unparen(recv)
@@ -251,7 +262,7 @@ func (c *checker) scan(stmt ast.Node, param types.Object, s scope, env tableEnv)
 				return false
 			}
 		case *ast.RangeStmt:
-			if env.expand(x, func(child tableEnv) { c.scan(x.Body, param, s.branch(), child) }) {
+			if c.expand(x, env, func(child tableEnv) { c.scan(x.Body, param, s.branch(), child) }) {
 				c.scan(x.X, param, s, env)
 				return false
 			}

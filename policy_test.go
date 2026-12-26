@@ -10,6 +10,9 @@ func TestPolicy(t *testing.T) {
 	t.Attr("feature", "Policy")
 	t.Attr("story", "Validate configuration before loading packages")
 	t.Attr("severity", "critical")
+	t.Attr("given", "A project supplies a YAML policy.")
+	t.Attr("when", "The CLI reads its required and recommended keys.")
+	t.Attr("then", "Valid lists override defaults and malformed or conflicting lists are rejected.")
 	t.Attr("layer", "unit")
 	t.Attr("type", "functional")
 	t.Run("Positive: omitted lists retain defaults", func(t *testing.T) {
