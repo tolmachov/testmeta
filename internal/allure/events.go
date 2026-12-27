@@ -23,8 +23,8 @@ type run struct {
 	failed bool
 }
 
-// Subtest names may themselves contain slashes. Only a running test can
-// be the parent, so a missing intermediate prefix is part of the name.
+// Slashes may be part of a subtest name. A sibling paused in t.Parallel
+// cannot register subtests until it resumes.
 func (r *run) start(e event) error {
 	if r.active[e.Test] != nil {
 		return fmt.Errorf("duplicate run for %s", e.Test)
@@ -37,7 +37,8 @@ func (r *run) start(e event) error {
 			break
 		}
 		path = path[:i]
-		if parent = r.active[path]; parent != nil {
+		if candidate := r.active[path]; candidate != nil && !candidate.paused {
+			parent = candidate
 			name = name[i+1:]
 			break
 		}
@@ -176,7 +177,9 @@ func Convert(in io.Reader) ([]*Result, error) {
 			s.log(e)
 		case "attr":
 			s.attribute(e.Key, e.Value)
-		case "pause", "cont", "bench":
+		case "pause", "cont":
+			s.paused = e.Action == "pause"
+		case "bench":
 		case "pass", "skip", "fail":
 			if e.Test == "" {
 				if len(r.active) > 0 && e.Action != "fail" {

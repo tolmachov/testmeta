@@ -181,3 +181,42 @@ func TestScenarioDescription(t *testing.T) {
 		t.Fatalf("labels %v, want %v", r.Labels, want)
 	}
 }
+
+func TestParallelSlashSiblings(t *testing.T) {
+	t.Parallel()
+	t.Attr("feature", "Allure reports")
+	t.Attr("story", "Group concurrent Go tests")
+	t.Attr("layer", "unit")
+	t.Attr("type", "functional")
+	t.Attr("severity", "critical")
+	t.Attr("category", "edge")
+	t.Attr("title", "A paused route test stays separate from a longer route")
+	t.Attr("given", "Two parallel siblings have names that share a path prefix.")
+	t.Attr("when", "The longer route starts while the shorter route is paused.")
+	t.Attr("then", "Both results keep their own titles and inherit only their parent’s metadata.")
+
+	got, err := Convert(strings.NewReader(`
+{"Package":"p","Action":"start"}
+{"Package":"p","Action":"run","Test":"TestRoutes"}
+{"Package":"p","Action":"attr","Test":"TestRoutes","Key":"feature","Value":"Routes"}
+{"Package":"p","Action":"run","Test":"TestRoutes/GET"}
+{"Package":"p","Action":"attr","Test":"TestRoutes/GET","Key":"feature","Value":"Index"}
+{"Package":"p","Action":"pause","Test":"TestRoutes/GET"}
+{"Package":"p","Action":"run","Test":"TestRoutes/GET/sources"}
+{"Package":"p","Action":"pause","Test":"TestRoutes/GET/sources"}
+{"Package":"p","Action":"cont","Test":"TestRoutes/GET/sources"}
+{"Package":"p","Action":"pass","Test":"TestRoutes/GET/sources"}
+{"Package":"p","Action":"cont","Test":"TestRoutes/GET"}
+{"Package":"p","Action":"pass","Test":"TestRoutes/GET"}
+{"Package":"p","Action":"pass","Test":"TestRoutes"}
+{"Package":"p","Action":"pass"}`))
+	if err != nil || len(got) != 2 {
+		t.Fatalf("results %v, error %v", got, err)
+	}
+	if got[0].Name != "GET/sources" || !slices.Contains(got[0].Labels, Label{"feature", "Routes"}) {
+		t.Fatal(got[0])
+	}
+	if got[1].Name != "GET" || !slices.Contains(got[1].Labels, Label{"feature", "Index"}) {
+		t.Fatal(got[1])
+	}
+}

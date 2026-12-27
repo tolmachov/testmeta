@@ -41,6 +41,7 @@ type scenario struct {
 	start           time.Time
 	parent          *scenario
 	group, ownError bool
+	paused          bool
 	failedChild     *Result
 	panicMessage    string
 	attrs           map[string]string
