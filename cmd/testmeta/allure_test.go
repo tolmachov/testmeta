@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -50,5 +51,81 @@ func TestAllureCommand(t *testing.T) {
 	}
 	if code, err := run(); code != 2 || err == nil {
 		t.Fatal("reused a nonempty directory")
+	}
+}
+
+func TestAllureHistoryOptions(t *testing.T) {
+	t.Parallel()
+	t.Attr("feature", "Allure reports")
+	t.Attr("story", "Keep report history")
+	t.Attr("layer", "unit")
+	t.Attr("type", "functional")
+	t.Attr("severity", "normal")
+	t.Attr("given", "The history options omit the HTML target or history path, or set an invalid limit.")
+	t.Attr("when", "The user starts the converter.")
+	t.Attr("then", "The command rejects the options before reading any input.")
+	t.Attr("category", "negative")
+	t.Attr("title", "Incomplete history options are rejected before conversion")
+	for _, args := range [][]string{
+		{"-history", "history.jsonl"},
+		{"-history-base-url", "https://example.org/"},
+		{"-history-limit", "3"},
+		{"-html", "index.html", "-history", "history.jsonl", "-history-limit", "1"},
+	} {
+		if code, err := runAllure(args, nil, io.Discard, io.Discard); code != 2 || err == nil {
+			t.Fatalf("%v returned %d, %v", args, code, err)
+		}
+	}
+}
+
+func TestAllureHistory(t *testing.T) {
+	t.Attr("feature", "Allure reports")
+	t.Attr("story", "Keep report history")
+	t.Attr("layer", "integration")
+	t.Attr("type", "functional")
+	t.Attr("severity", "critical")
+	t.Attr("given", "Two runs execute the same test with different report URLs.")
+	t.Attr("when", "Allure renders both reports and the second output path is reused.")
+	t.Attr("then", "History records both URLs once and ignores the rejected write.")
+	t.Attr("category", "positive")
+	t.Attr("title", "Published runs keep distinct URLs in a shared Allure history")
+	if _, err := exec.LookPath("allure"); err != nil {
+		t.Skip("Allure 3 CLI is required for native history")
+	}
+	t.Chdir(t.TempDir())
+	const stream = `{"Action":"start","Package":"p"}
+{"Action":"run","Package":"p","Test":"TestPrice"}
+{"Action":"pass","Package":"p","Test":"TestPrice"}
+{"Action":"pass","Package":"p"}`
+	renderRun := func(name string) (int, error) {
+		return runAllure([]string{"-html", filepath.Join(name, "index.html"), "-history", "history.jsonl", "-history-limit", "2", "-history-base-url", "https://example.org/" + name + "/"}, strings.NewReader(stream), io.Discard, os.Stderr)
+	}
+	for _, name := range []string{"first", "second"} {
+		if code, err := renderRun(name); code != 0 || err != nil {
+			t.Fatalf("%s: %d, %v", name, code, err)
+		}
+	}
+	if code, err := renderRun("second"); code != 2 || err == nil {
+		t.Fatal("reused a report path")
+	}
+	data, err := os.ReadFile("history.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(rows) != 2 {
+		t.Fatalf("history has %d launches", len(rows))
+	}
+	for i, name := range []string{"first", "second"} {
+		var row struct {
+			URL         string
+			TestResults map[string]json.RawMessage
+		}
+		if err := json.Unmarshal([]byte(rows[i]), &row); err != nil {
+			t.Fatal(err)
+		}
+		if row.URL != "https://example.org/"+name+"/index.html" || len(row.TestResults) != 1 {
+			t.Fatalf("unexpected launch %d: %s (%d tests)", i, row.URL, len(row.TestResults))
+		}
 	}
 }

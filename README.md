@@ -68,6 +68,21 @@ exact wording. Parent attributes are inherited except for `title`.
 Tags accumulate, and a child's category prefix overrides its parent.
 Use `-count=1` for fresh execution times.
 
+For native Allure 3 history, reuse one JSONL file per suite and environment.
+Use a fresh directory URL for each published report. Allure appends
+`index.html` and a test identifier to that URL when linking to an earlier test.
+
+```sh
+testmeta allure -html runs/42/index.html -history billing-history.jsonl \
+  -history-limit 3 -history-base-url https://example.org/runs/42/ billing.jsonl
+```
+
+The first run creates the file. The next report includes earlier launches.
+The limit defaults to 5 and must be at least 2. Larger values increase HTML size.
+Keep the JSONL private as it can contain failure details. In CI, restore it before
+generation and persist the updated file only after publishing the HTML.
+Without `-history`, runs are independent.
+
 - The input defaults to stdin. Supply a filename or `-` after the flags.
 - Without `-html`, the results directory defaults to `allure-results`.
   Combine `-html` with `-o` to retain both formats. Use a new HTML path
