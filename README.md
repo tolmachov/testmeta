@@ -35,6 +35,29 @@ Positions identify source locations.
 Repeated identical findings at the same location collapse into one. Counts
 describe static findings, not executed tests, skips or coverage.
 
+## golangci-lint v2 module plugin
+
+Import `github.com/tolmachov/testmeta/plugin` for its registration side effect
+in a custom golangci-lint binary, or add `github.com/tolmachov/testmeta` with
+that import path and a pinned version to the `plugins` list in `.custom-gcl.yml`.
+The stock binary does not include this plugin.
+
+```yaml
+version: "2"
+linters:
+  enable: [testmeta]
+  settings:
+    custom:
+      testmeta:
+        type: module
+        description: Check Go test attributes and scenario names
+```
+
+The plugin uses the default policy and takes no settings. It reports the same
+violations as the non-strict CLI, without promoting `dynamic` or `recommended`
+warnings to CI failures. Use the CLI for audits, strict mode or a custom policy.
+Include test files and the build tags of the suites you want to check.
+
 ## Generate an Allure report
 
 Run `testmeta allure` on the JSON event stream from `go test -json`. Run
