@@ -8,14 +8,10 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/tolmachov/testmeta"
-	"golang.org/x/tools/go/analysis"
-	"golang.org/x/tools/go/analysis/checker"
-	"golang.org/x/tools/go/packages"
 )
 
 func main() {
@@ -77,55 +73,9 @@ func run(args []string, out, stderr io.Writer) (int, error) {
 	if len(patterns) == 0 {
 		patterns = []string{"."}
 	}
-	pkgs, err := packages.Load(&packages.Config{
-		Mode: packages.LoadSyntax | packages.NeedForTest, Tests: true,
-	}, patterns...)
+	results, err := analyze(patterns, testmeta.New(policy))
 	if err != nil {
 		return 2, err
-	}
-	if len(pkgs) == 0 {
-		return 2, fmt.Errorf("no packages matched %s", strings.Join(patterns, " "))
-	}
-	var tests []*packages.Package
-	for _, p := range pkgs {
-		if len(p.Errors) > 0 {
-			return 2, p.Errors[0]
-		}
-		if p.IllTyped {
-			for dep := range packages.Postorder([]*packages.Package{p}) {
-				if len(dep.Errors) > 0 {
-					return 2, dep.Errors[0]
-				}
-			}
-			return 2, fmt.Errorf("cannot type-check %s or its dependencies", p.PkgPath)
-		}
-		if p.ForTest != "" && (p.PkgPath == p.ForTest || p.PkgPath == p.ForTest+"_test") {
-			tests = append(tests, p)
-		}
-	}
-	cwd, err := os.Getwd()
-	if err != nil {
-		return 2, err
-	}
-	graph, err := checker.Analyze([]*analysis.Analyzer{testmeta.New(policy)}, tests, nil)
-	if err != nil {
-		return 2, err
-	}
-	results := []finding{}
-	for _, root := range graph.Roots {
-		if root.Err != nil {
-			return 2, root.Err
-		}
-		for _, d := range root.Diagnostics {
-			pos := root.Package.Fset.Position(d.Pos)
-			path, err := filepath.Rel(cwd, pos.Filename)
-			if err != nil {
-				path = pos.Filename
-			}
-			results = append(results, finding{
-				File: path, Line: pos.Line, Column: pos.Column, Rule: d.Category, Message: d.Message,
-			})
-		}
 	}
 	return mode.write(out, results)
 }

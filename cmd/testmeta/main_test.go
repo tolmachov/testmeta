@@ -142,6 +142,14 @@ func TestAnalysis(t *testing.T) {
 		got := lint(t, 1, append([]string{"-strict"}, patterns...)...)
 		checkFindings(t, got, testmeta.DefaultPolicy(), true, patterns...)
 	})
+	t.Run("Positive: external tests see test-only exports without changing other packages", func(t *testing.T) {
+		const pattern = "./testdata/variants/..."
+		got := lint(t, 0, "-audit", pattern)
+		checkFindings(t, got, testmeta.DefaultPolicy(), false, pattern)
+		if len(got) == 0 {
+			t.Fatal("expected diagnostics from the external test")
+		}
+	})
 	t.Run("Positive: a package without tests returns an empty array", func(t *testing.T) {
 		if got := lint(t, 0, "./testdata/notests"); len(got) != 0 {
 			t.Fatalf("unexpected findings: %+v", got)

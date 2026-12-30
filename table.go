@@ -37,6 +37,9 @@ func (env tableEnv) row(id *ast.Ident) *binding {
 	// A loop capture such as tc := tc creates a new object. Follow only
 	// unchanged copies, keeping the original row's source position.
 	obj := env.info.Uses[id]
+	if obj == nil {
+		return nil
+	}
 	for env.copies[obj] != nil && !env.changed[obj] {
 		obj = env.copies[obj]
 	}
@@ -75,11 +78,11 @@ func indexTables(files []*ast.File, info *types.Info) tableEnv {
 		for e != nil {
 			switch x := ast.Unparen(e).(type) {
 			case *ast.IndexExpr:
-				// A slice field points outside the row. Direct indexing of
-				// the table itself (rows[i]) can still change its contents.
+				// Slice and map fields point outside the row. Direct writes
+				// to the table itself can still change its contents.
 				switch info.TypeOf(x.X).Underlying().(type) {
 				case *types.Array:
-				case *types.Slice:
+				case *types.Slice, *types.Map:
 					if _, direct := ast.Unparen(x.X).(*ast.Ident); !direct {
 						return
 					}
@@ -177,12 +180,7 @@ func indexTables(files []*ast.File, info *types.Info) tableEnv {
 }
 
 func (c *checker) expand(loop *ast.RangeStmt, env tableEnv, visit func(tableEnv)) bool {
-	id, ok := loop.Value.(*ast.Ident)
-	if !ok || id.Name == "_" || loop.Tok != token.DEFINE {
-		return false
-	}
-	obj := env.info.Defs[id]
-	if env.changed[obj] {
+	if loop.Tok != token.DEFINE {
 		return false
 	}
 	var table *ast.CompositeLit
@@ -202,10 +200,16 @@ func (c *checker) expand(loop *ast.RangeStmt, env tableEnv, visit func(tableEnv)
 	}
 	var length int64
 	switch t := env.info.TypeOf(table).Underlying().(type) {
+	case *types.Map:
+		return env.expandMap(loop, table, visit)
 	case *types.Array:
 		length = t.Len()
 	case *types.Slice:
 	default:
+		return false
+	}
+	obj := env.rangeObject(loop.Value)
+	if obj == nil {
 		return false
 	}
 	row := &binding{object: obj, rowSource: rowSource{outer: env}}
@@ -230,6 +234,34 @@ func (c *checker) expand(loop *ast.RangeStmt, env tableEnv, visit func(tableEnv)
 	if length > int64(len(table.Elts)) {
 		row.expr, row.pos = nil, table.Pos()
 		visit(env)
+	}
+	return true
+}
+
+func (env tableEnv) rangeObject(expr ast.Expr) types.Object {
+	id, ok := expr.(*ast.Ident)
+	if !ok || id.Name == "_" || env.changed[env.info.Defs[id]] {
+		return nil
+	}
+	return env.info.Defs[id]
+}
+
+func (env tableEnv) expandMap(loop *ast.RangeStmt, table *ast.CompositeLit, visit func(tableEnv)) bool {
+	key := &binding{object: env.rangeObject(loop.Key), rowSource: rowSource{outer: env}}
+	env.current = key
+	val := &binding{object: env.rangeObject(loop.Value), rowSource: rowSource{outer: env}}
+	if key.object == nil && val.object == nil {
+		return false
+	}
+	env.current = val
+	for _, elt := range table.Elts {
+		pair := elt.(*ast.KeyValueExpr)
+		key.expr, key.pos = ast.Unparen(pair.Key), pair.Key.Pos()
+		val.expr, val.pos = ast.Unparen(pair.Value), pair.Value.Pos()
+		visit(env)
+		if !key.used && !val.used {
+			break
+		}
 	}
 	return true
 }

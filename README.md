@@ -7,6 +7,12 @@ Both commands work locally.
 ## Run locally
 
 Build with Go 1.26 or later. Run the binary from the module being checked.
+The standalone checker reads Go compiler exports, then type-checks up to four
+test packages at a time. Use the same Go toolchain to build and run the CLI so
+it understands the compiler's export format. A cold Go build cache may require
+compiling dependencies. For a tighter heap budget, try `GOMEMLIMIT=512MiB`
+when running the CLI; this is a soft target, not an RSS cap. The golangci-lint
+plugin uses its host's package loader instead.
 
 ```sh
 go build -o "$HOME/go/bin/testmeta" ./cmd/testmeta
@@ -273,11 +279,14 @@ types, including values from nested tables. For example,
 for each combination. Widths, flags, argument indexes and operands of
 defined types that could implement custom formatting remain dynamic.
 
-It checks immutable literal slice and array tables, including keyed rows,
-indexed elements and zero values in sparse tables. The table can also
+It checks immutable literal slice, array and map tables. Both `name` and `tc`
+in `for name, tc := range map[string]testCase{...}` are resolved for the same
+entry, independent of iteration order. A table write such as `cases[k] = v`
+prevents expansion. Slice and array tables support keyed rows, indexed elements
+and zero values in sparse tables. The table can also
 come from a direct call such as `for _, tc := range retryCases()` when
 a local function takes no parameters and its only statement returns
-a slice or array literal. Strings and subtest
+a slice, array or map literal. Strings and subtest
 callbacks can be elements or direct struct fields, as in
 `t.Run(tc.name, tc.run)`. A callback literal captures the rows in scope
 where it was declared. Repeated implicit zero values share the location
